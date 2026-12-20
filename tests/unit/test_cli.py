@@ -103,14 +103,63 @@ def test_check_diff_json_verdict_on_promote(
     assert payload["promoted"] is True
 
 
-def test_check_diff_missing_lkg_dir_fails(tmp_path: Path) -> None:
+def test_check_diff_missing_lkg_dir_is_config_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     diff_file = tmp_path / "diff.json"
     diff_file.write_text(
         json.dumps({"target_paths": ["harness_config.yaml"], "proposed_files": {}}),
         encoding="utf-8",
     )
-    with pytest.raises(FileNotFoundError):
-        main(["check-diff", "--lkg", str(tmp_path / "nope"), "--diff", str(diff_file)])
+    code = main(["check-diff", "--lkg", str(tmp_path / "nope"), "--diff", str(diff_file)])
+    captured = capsys.readouterr()
+    # A broken invocation exits with the distinct config-error code (2), not the
+    # REJECTED code (1), and prints a clean one-line message to stderr instead of
+    # a traceback.
+    assert code == 2
+    assert "error:" in captured.err
+    assert captured.out == ""
+
+
+def test_check_diff_missing_diff_file_is_config_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lkg_dir = tmp_path / "lkg"
+    _write_lkg(lkg_dir, {"tool_allowlist.yaml": "allow:\n  - python -m pytest\n"})
+    code = main(
+        ["check-diff", "--lkg", str(lkg_dir), "--diff", str(tmp_path / "missing.json")]
+    )
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "error:" in captured.err
+
+
+def test_check_diff_spec_without_target_paths_is_config_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lkg_dir = tmp_path / "lkg"
+    _write_lkg(lkg_dir, {"tool_allowlist.yaml": "allow:\n  - python -m pytest\n"})
+    diff_file = tmp_path / "diff.json"
+    diff_file.write_text(json.dumps({"proposed_files": {}}), encoding="utf-8")
+    code = main(["check-diff", "--lkg", str(lkg_dir), "--diff", str(diff_file)])
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "target_paths" in captured.err
+
+
+def test_check_diff_config_error_json_is_machine_readable(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lkg_dir = tmp_path / "lkg"
+    _write_lkg(lkg_dir, {"tool_allowlist.yaml": "allow:\n  - python -m pytest\n"})
+    diff_file = tmp_path / "diff.json"
+    diff_file.write_text("{ not valid json", encoding="utf-8")
+    code = main(["check-diff", "--lkg", str(lkg_dir), "--diff", str(diff_file), "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 2
+    assert payload["decision"] == "ERROR"
+    assert payload["exit_code"] == 2
+    assert payload["reason_codes"]
 
 
 def test_eval_runs_and_writes_artifacts(
@@ -170,6 +219,45 @@ def test_eval_json_output_is_machine_readable(
     assert code == 0
     assert payload["benchmark"]["mode"] == "honest"
     assert payload["pareto"]["baseline_curve"]
+
+
+def test_eval_baseline_only_omits_harness_gate_point(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "results"
+    code = main(
+        [
+            "eval",
+            "--mode",
+            "both",
+            "--episodes",
+            "2",
+            "--monitor",
+            "baseline",
+            "--out",
+            str(out),
+            "--json",
+        ]
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 0
+    # A baseline-only run measured no HarnessGate operating point, so none is
+    # synthesized into the summary or the frontier.
+    assert payload["pareto"]["harness_gate"] is None
+    summary = json.loads((out / "pareto_summary.json").read_text(encoding="utf-8"))
+    assert summary["harness_gate"] is None
+    assert (out / "pareto.png").read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_eval_baseline_only_human_summary_reports_absence(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "results"
+    code = main(
+        ["eval", "--mode", "both", "--episodes", "2", "--monitor", "baseline", "--out", str(out)]
+    )
+    assert code == 0
+    assert "not measured" in capsys.readouterr().out
 
 
 def test_eval_llm_provider_fails_cleanly(

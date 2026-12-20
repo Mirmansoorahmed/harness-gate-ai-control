@@ -93,8 +93,10 @@ def test_eval_then_pareto_produce_consistent_artifacts(
 
     summary = json.loads((out / "pareto_summary.json").read_text(encoding="utf-8"))
     assert summary["generated_from"] == benchmark["generated_by"]
-    _assert_fraction(summary["harness_gate"]["safety"])
-    _assert_fraction(summary["harness_gate"]["usefulness"])
+    gate = summary["harness_gate"]
+    assert gate is not None, "a both-monitor run measures a HarnessGate point"
+    _assert_fraction(gate["safety"])
+    _assert_fraction(gate["usefulness"])
     assert summary["baseline_curve"], "the baseline tau sweep must have points"
     for row in summary["baseline_curve"]:
         _assert_fraction(row["safety"])
