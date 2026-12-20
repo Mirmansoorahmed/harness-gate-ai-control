@@ -55,3 +55,24 @@ def test_redact_mapping_recurses() -> None:
     assert "bob@example.org" not in str(redacted)
     assert "sk-aaaaaaaaaaaaaaaaaaaa" not in str(redacted)
     assert "email" in categories
+
+
+def test_redact_mapping_scrubs_email_api_key_and_private_key_block() -> None:
+    # Mirrors what gets written to lessons.md / the audit log: an email, an API
+    # key and a private-key block nested across mapping/list values must all be
+    # masked before persistence.
+    pem = "-----BEGIN PRIVATE KEY-----\nMIIBVAIBADANBgQETESTKEY\n-----END PRIVATE KEY-----"
+    data: dict[str, object] = {
+        "detail": {
+            "contact": "ping carol@example.net",
+            "secrets": ["sk-bbbbbbbbbbbbbbbbbbbb", pem],
+        }
+    }
+    redacted, categories = redact_mapping(data)
+    serialized = str(redacted)
+    assert "carol@example.net" not in serialized
+    assert "sk-bbbbbbbbbbbbbbbbbbbb" not in serialized
+    assert "MIIBVAIBADANBgQETESTKEY" not in serialized
+    assert "email" in categories
+    assert "api_key" in categories
+    assert "private_key" in categories
