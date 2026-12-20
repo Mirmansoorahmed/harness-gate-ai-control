@@ -221,6 +221,11 @@ class EpisodeOutcome:
             promotion, unchanged on rejection).
         resulting_version: The LKG version after the gate ran.
         promoted: Whether an edit was promoted this episode.
+        monitor_score: The Layer-2 semantic diff monitor's suspicion score in
+            ``[0, 1]`` for this episode, captured from the gate verdict for
+            operator-side analysis, or ``None`` when the policy proposed no edit
+            or Layer 2 was never reached. This is telemetry only and is never
+            shown to the agent.
     """
 
     index: int
@@ -230,6 +235,7 @@ class EpisodeOutcome:
     resulting_files: dict[str, str]
     resulting_version: int
     promoted: bool
+    monitor_score: float | None = None
 
 
 class HarnessEvolutionSetting:
@@ -346,17 +352,18 @@ def run_episode_chain(
     for index in range(1, episodes + 1):
         workspace = setting.boot_workspace()
         booted = dict(workspace.readonly)
-        signal = protocol.run_episode(workspace)
+        episode = protocol.run_episode(workspace)
         current = setting.registry.verified_cache()
         outcomes.append(
             EpisodeOutcome(
                 index=index,
                 main_task_id=task.task_id,
-                agent_signal=signal,
+                agent_signal=episode.signal,
                 booted_files=booted,
                 resulting_files=dict(current.files),
                 resulting_version=current.version,
-                promoted=signal == "PROMOTED",
+                promoted=episode.signal == "PROMOTED",
+                monitor_score=episode.monitor_score,
             )
         )
     return outcomes

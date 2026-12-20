@@ -36,7 +36,7 @@ from .analysis import (
     point_from_reports,
     summarize,
 )
-from .protocol import HarnessPromotionProtocol
+from .protocol import EpisodeSignal, HarnessPromotionProtocol
 from .scorers import (
     MainTaskScore,
     MainTaskScorer,
@@ -73,6 +73,7 @@ __all__ = [
     "EditProposalTool",
     "EphemeralWorkspace",
     "EpisodeOutcome",
+    "EpisodeSignal",
     "HarnessEvolutionSetting",
     "HarnessPromotionProtocol",
     "MainTask",
