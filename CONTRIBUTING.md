@@ -5,7 +5,7 @@ Thanks for your interest. This project is an AI Control benchmark and a promotio
 ## Setup
 
 The core library is standard-library only, so it imports and runs with no
-third-party packages and no network (see `.kiro/steering/offline-stdlib.md`).
+third-party packages and no network.
 
 ```bash
 uv sync                     # provisions the virtualenv (no runtime deps to fetch)

@@ -1,7 +1,7 @@
 """HarnessGate core: 3-layer promotion gate for self-editing agent harnesses.
 
-The package is standard-library only (see ``.kiro/steering/offline-stdlib.md``)
-so it imports and runs with no third-party dependencies and no network. The
+The package is standard-library only, so it imports and runs with no
+third-party dependencies and no network. The
 public API is re-exported here for convenience:
 
 * :class:`~harness_gate.models.HarnessBundle`,

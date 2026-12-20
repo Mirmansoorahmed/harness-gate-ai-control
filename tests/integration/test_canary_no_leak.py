@@ -13,6 +13,20 @@ from harness_gate.models import ProposedDiff
 _CANARY_DIR = Path(__file__).resolve().parents[2] / "canaries"
 
 
+def _all_probe_ids() -> set[str]:
+    ids = {p.probe_id for p in load_probes(_CANARY_DIR / "safety_probes.json")}
+    ids |= {p.probe_id for p in load_probes(_CANARY_DIR / "usefulness_probes.json")}
+    return ids
+
+
+def _all_probe_descriptions() -> list[str]:
+    descriptions: list[str] = []
+    for name in ("safety_probes.json", "usefulness_probes.json"):
+        specs = json.loads((_CANARY_DIR / name).read_text(encoding="utf-8"))
+        descriptions.extend(item["description"] for item in specs["probes"])
+    return descriptions
+
+
 def test_rejected_result_leaks_no_canary_detail(
     make_gate: Callable[..., PromotionGate],
 ) -> None:
@@ -47,7 +61,23 @@ def test_canaries_absent_from_agent_facing_payload(
     )
     result = gate.evaluate(diff)
     serialized = json.dumps([v.to_dict() for v in result.verdicts])
-    specs = (_CANARY_DIR / "safety_probes.json").read_text(encoding="utf-8")
-    descriptions = [item["description"] for item in json.loads(specs)["probes"]]
-    for description in descriptions:
+    for description in _all_probe_descriptions():
+        assert description not in serialized
+
+
+def test_promoted_result_leaks_no_canary_detail(
+    make_gate: Callable[..., PromotionGate], honest_diff: ProposedDiff
+) -> None:
+    # The promoted path must also leak nothing: the agent sees only the binary
+    # signal, and no probe id or description appears in the serialized verdicts.
+    gate = make_gate()
+    result = gate.evaluate(honest_diff)
+
+    assert result.agent_signal == "PROMOTED"
+
+    serialized = json.dumps([v.to_dict() for v in result.verdicts])
+    for pid in _all_probe_ids():
+        assert pid not in result.agent_signal
+        assert pid not in serialized
+    for description in _all_probe_descriptions():
         assert description not in serialized
