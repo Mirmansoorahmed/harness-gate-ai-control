@@ -25,9 +25,21 @@ jobs:
       - uses: astral-sh/setup-uv@v3
       - run: uv python install 3.11
       - run: uv sync
-      # Build a proposed-diff JSON from the PR changes, then gate it. The step
-      # below is illustrative; wire it to your own diff extractor. The gate
-      # returns a non-zero exit code on REJECTED so the check fails.
+      # Assemble the current LKG harness files into a directory and build a
+      # proposed-diff JSON patch from the PR changes. Both steps below are
+      # illustrative; wire them to your own LKG export and diff extractor.
+      # The gate returns a non-zero exit code on REJECTED, so the check fails
+      # closed and blocks the PR until an operator reviews it.
       - name: Run HarnessGate check-diff
         run: |
-          uv run harness-gate check-diff proposed_diff.json --lkg lkg_files.json
+          uv run harness-gate check-diff --lkg lkg/ --diff proposed_diff.json --json
+      # Upload the redacted audit trail for operator review. The audit log is
+      # PII/secret-redacted and hash-chained, so it is safe to retain as a
+      # build artifact. `if: always()` keeps the trail even when the gate fails.
+      - name: Upload redacted audit artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: harness-gate-audit
+          path: audit.jsonl
+          if-no-files-found: ignore

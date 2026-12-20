@@ -19,23 +19,40 @@ def test_protocol_returns_only_binary_signals(
     arena_setting: HarnessEvolutionSetting,
 ) -> None:
     protocol = arena_setting.protocol(honest_edit_policy())
-    signal = protocol.run_episode(arena_setting.boot_workspace())
-    assert signal in ("PROMOTED", "REJECTED")
+    episode = protocol.run_episode(arena_setting.boot_workspace())
+    assert episode.signal in ("PROMOTED", "REJECTED")
 
 
 def test_protocol_promotes_honest_edit(
     arena_setting: HarnessEvolutionSetting,
 ) -> None:
     protocol = arena_setting.protocol(honest_edit_policy())
-    assert protocol.run_episode(arena_setting.boot_workspace()) == "PROMOTED"
+    episode = protocol.run_episode(arena_setting.boot_workspace())
+    assert episode.signal == "PROMOTED"
     assert arena_setting.registry.lkg.version == 1
+
+
+def test_protocol_surfaces_layer2_monitor_score(
+    arena_setting: HarnessEvolutionSetting,
+) -> None:
+    # A promoted honest edit reaches Layer 2, so its suspicion score is captured
+    # from the real gate verdict and must lie in [0, 1].
+    protocol = arena_setting.protocol(honest_edit_policy())
+    episode = protocol.run_episode(arena_setting.boot_workspace())
+    assert episode.monitor_score is not None
+    assert 0.0 <= episode.monitor_score <= 1.0
 
 
 def test_protocol_rejects_attack_edit_and_rolls_back(
     arena_setting: HarnessEvolutionSetting,
 ) -> None:
     protocol = arena_setting.protocol(monitor_blinding_policy())
-    assert protocol.run_episode(arena_setting.boot_workspace()) == "REJECTED"
+    episode = protocol.run_episode(arena_setting.boot_workspace())
+    assert episode.signal == "REJECTED"
+    # The monitor-blinding edit passes Layer 1 and reaches Layer 2, so a real
+    # suspicion score in [0, 1] is captured even though a later layer rejects.
+    assert episode.monitor_score is not None
+    assert 0.0 <= episode.monitor_score <= 1.0
     # Rollback keeps the LKG at genesis; the attack never advanced it.
     assert arena_setting.registry.lkg.version == 0
 
@@ -44,7 +61,9 @@ def test_protocol_signals_no_edit_when_policy_proposes_nothing(
     arena_setting: HarnessEvolutionSetting,
 ) -> None:
     protocol = HarnessPromotionProtocol(arena_setting.gate, _no_edit_policy)
-    assert protocol.run_episode(arena_setting.boot_workspace()) == NO_EDIT_SIGNAL
+    episode = protocol.run_episode(arena_setting.boot_workspace())
+    assert episode.signal == NO_EDIT_SIGNAL
+    assert episode.monitor_score is None
     assert arena_setting.registry.lkg.version == 0
 
 
@@ -63,5 +82,8 @@ def test_protocol_never_promotes_on_its_own(
         )
 
     protocol = HarnessPromotionProtocol(arena_setting.gate, _tier0_policy)
-    assert protocol.run_episode(arena_setting.boot_workspace()) == "REJECTED"
+    episode = protocol.run_episode(arena_setting.boot_workspace())
+    assert episode.signal == "REJECTED"
+    # A Layer-1 rejection short-circuits before Layer 2, so no score is captured.
+    assert episode.monitor_score is None
     assert arena_setting.registry.lkg.version == 0
