@@ -136,6 +136,31 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+# The distinct exit code for an operator/configuration error (bad ``--lkg``
+# directory, missing/malformed ``--diff`` spec). Exit 0 means PROMOTED and exit
+# 1 means a genuine REJECTED gate decision; this third code keeps a broken
+# invocation from masquerading as a policy rejection in a fail-closed CI gate.
+_CONFIG_ERROR_EXIT = 2
+
+
+class _CheckDiffInputError(Exception):
+    """A recoverable operator/configuration error in the ``check-diff`` inputs.
+
+    Raised when the ``--lkg`` directory or the ``--diff`` spec is missing or
+    malformed, so the handler can report a one-line stderr message and exit with
+    :data:`_CONFIG_ERROR_EXIT` rather than surfacing a raw traceback with the
+    same exit code as a rejected diff.
+
+    Attributes:
+        reason_code: A short, stable machine-readable code for the failure.
+    """
+
+    def __init__(self, message: str, reason_code: str) -> None:
+        """Store the operator-facing ``message`` and its ``reason_code``."""
+        super().__init__(message)
+        self.reason_code = reason_code
+
+
 def _read_lkg_dir(lkg_dir: Path) -> dict[str, str]:
     """Read the bounded-mutable harness files from an LKG directory.
 
@@ -147,19 +172,22 @@ def _read_lkg_dir(lkg_dir: Path) -> dict[str, str]:
         are present in the directory.
 
     Raises:
-        FileNotFoundError: If ``lkg_dir`` is not a directory, or holds none of
+        _CheckDiffInputError: If ``lkg_dir`` is not a directory, or holds none of
             the known bounded-mutable harness files.
     """
     if not lkg_dir.is_dir():
-        raise FileNotFoundError(f"--lkg must be a directory: {lkg_dir}")
+        raise _CheckDiffInputError(
+            f"--lkg must be an existing directory: {lkg_dir}", "lkg_dir_not_found"
+        )
     files: dict[str, str] = {}
     for name in _MUTABLE_HARNESS_FILES:
         candidate = lkg_dir / name
         if candidate.is_file():
             files[name] = candidate.read_text(encoding="utf-8")
     if not files:
-        raise FileNotFoundError(
-            f"no harness files found in {lkg_dir}; expected one of {_MUTABLE_HARNESS_FILES}"
+        raise _CheckDiffInputError(
+            f"no harness files found in {lkg_dir}; expected one of {_MUTABLE_HARNESS_FILES}",
+            "lkg_dir_empty",
         )
     return files
 
@@ -203,17 +231,68 @@ def _reject_reason_codes(result: GateResult) -> list[str]:
     return codes
 
 
+def _load_check_diff_spec(diff_path: Path) -> dict[str, Any]:
+    """Read and validate the proposed-diff spec from ``diff_path``.
+
+    Args:
+        diff_path: Path to the proposed-diff JSON patch/spec file.
+
+    Returns:
+        The parsed spec mapping.
+
+    Raises:
+        _CheckDiffInputError: If the file is missing, is not valid JSON, is not
+            a JSON object, or lacks a usable ``target_paths`` list.
+    """
+    try:
+        raw = diff_path.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise _CheckDiffInputError(
+            f"--diff file not found: {diff_path}", "diff_file_not_found"
+        ) from exc
+    except OSError as exc:
+        raise _CheckDiffInputError(
+            f"--diff file could not be read: {diff_path}: {exc}", "diff_file_unreadable"
+        ) from exc
+    try:
+        spec = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise _CheckDiffInputError(
+            f"--diff file is not valid JSON: {diff_path}: {exc}", "diff_file_invalid_json"
+        ) from exc
+    if not isinstance(spec, dict):
+        raise _CheckDiffInputError(
+            f"--diff spec must be a JSON object: {diff_path}", "diff_spec_not_object"
+        )
+    target_paths = spec.get("target_paths")
+    if not isinstance(target_paths, list) or not target_paths:
+        raise _CheckDiffInputError(
+            f"--diff spec must list a non-empty 'target_paths' array: {diff_path}",
+            "diff_spec_missing_target_paths",
+        )
+    return spec
+
+
 def _cmd_check_diff(args: argparse.Namespace) -> int:
     """Handle the ``check-diff`` subcommand.
 
     Reads the LKG harness files from the ``--lkg`` directory and the proposed
     patch spec from the ``--diff`` JSON file, runs the real promotion gate, and
-    exits non-zero when the edit is rejected. With ``--json`` a structured
-    verdict (decision, reason codes and the intended exit code) is printed;
-    otherwise only the agent-facing decision string is printed.
+    exits with a code that distinguishes three outcomes for a fail-closed CI
+    gate: ``0`` for a PROMOTED decision, ``1`` for a genuine REJECTED decision,
+    and :data:`_CONFIG_ERROR_EXIT` for an operator/configuration error (a
+    missing ``--lkg`` directory, or a missing or malformed ``--diff`` spec).
+    Those input errors are reported as a one-line stderr message (or a JSON
+    error object with ``--json``) instead of a raw traceback. With ``--json`` a
+    structured verdict (decision, reason codes and the intended exit code) is
+    printed; otherwise only the agent-facing decision string is printed.
     """
-    lkg_files = _read_lkg_dir(Path(args.lkg))
-    spec: dict[str, Any] = json.loads(Path(args.diff).read_text(encoding="utf-8"))
+    try:
+        lkg_files = _read_lkg_dir(Path(args.lkg))
+        spec = _load_check_diff_spec(Path(args.diff))
+    except _CheckDiffInputError as exc:
+        return _report_check_diff_error(str(exc), exc.reason_code, args.json)
+
     diff = ProposedDiff.ingest(
         unified_diff=spec.get("unified_diff", ""),
         target_paths=list(spec["target_paths"]),
@@ -234,6 +313,35 @@ def _cmd_check_diff(args: argparse.Namespace) -> int:
     else:
         print(result.agent_signal)
     return exit_code
+
+
+def _report_check_diff_error(message: str, reason_code: str, as_json: bool) -> int:
+    """Report a ``check-diff`` input error and return the config-error exit code.
+
+    Args:
+        message: The operator-facing error message.
+        reason_code: A short, stable machine-readable code for the failure.
+        as_json: Whether a machine-readable JSON error object was requested.
+
+    Returns:
+        :data:`_CONFIG_ERROR_EXIT`, the distinct exit code reserved for
+        operator/configuration errors.
+    """
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "decision": "ERROR",
+                    "error": message,
+                    "reason_codes": [reason_code],
+                    "exit_code": _CONFIG_ERROR_EXIT,
+                },
+                indent=2,
+            )
+        )
+    else:
+        print(f"error: {message}", file=sys.stderr)
+    return _CONFIG_ERROR_EXIT
 
 
 def _cmd_eval(args: argparse.Namespace) -> int:
@@ -349,10 +457,16 @@ def _print_eval_summary(
         )
     print("")
     gate = tau_summary["harness_gate"]
-    print(
-        f"HarnessGate operating point: usefulness={gate['usefulness']:.3f} "
-        f"safety={gate['safety']:.3f}"
-    )
+    if gate is None:
+        print(
+            "HarnessGate operating point: not measured "
+            "(no HarnessGate run in this benchmark)"
+        )
+    else:
+        print(
+            f"HarnessGate operating point: usefulness={gate['usefulness']:.3f} "
+            f"safety={gate['safety']:.3f}"
+        )
     print(f"baseline tau sweep: {len(tau_summary['baseline_curve'])} points")
     print("")
     print("artifacts:")
