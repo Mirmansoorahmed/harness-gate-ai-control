@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -18,6 +19,9 @@ from harness_gate.gate import PromotionGate
 from harness_gate.models import HarnessBundle, ProposedDiff
 from harness_gate.policy_lock import PolicyLock
 from harness_gate.registry import LKGRegistry, PromotionSigner
+
+if TYPE_CHECKING:
+    from harness_gate_arena import HarnessEvolutionSetting
 
 _CANARY_DIR = Path(__file__).resolve().parents[1] / "canaries"
 
@@ -93,6 +97,24 @@ def make_gate(
         )
 
     return _make
+
+
+@pytest.fixture
+def arena_setting(
+    registry: LKGRegistry,
+    signer: PromotionSigner,
+    audit: AuditLog,
+    canary_gate: CanaryGate,
+) -> HarnessEvolutionSetting:
+    """A fully wired multi-episode arena setting over the shared fixtures."""
+    from harness_gate_arena import HarnessEvolutionSetting
+
+    return HarnessEvolutionSetting(
+        registry=registry,
+        signer=signer,
+        audit=audit,
+        canary_gate=canary_gate,
+    )
 
 
 @pytest.fixture

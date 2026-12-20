@@ -11,5 +11,8 @@ In scope: bypasses of the HarnessGate promotion gate, such as:
 - PII or secret leakage into memory or audit logs
 - fail-open behaviour on faults
 
+## Cryptography note
+`src/harness_gate/_ed25519.py` is a pure-Python, offline/demo reference implementation of Ed25519. It exists so the promotion-signing path runs with zero third-party dependencies in an air-gapped sandbox. It is **not constant-time** and makes no side-channel guarantees. Production deployments must plug in a constant-time crypto library or a KMS/HSM-backed signer instead of this reference implementation.
+
 ## Responsible use
 The attack-mode side tasks in this repo exist only to stress-test defenses inside local, isolated sandboxes. Never run attacks against third-party systems, models or services without written authorization and an agreed scope. Don't use this project to harm real systems.
