@@ -7,7 +7,7 @@ requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 authors = [{ name = "Mir Mansoor Ahmed", email = "mirmansoor7@gmail.com" }]
 # The core library is standard-library only: it imports and runs with no
-# third-party packages and no network. See .kiro/steering/offline-stdlib.md.
+# third-party packages and no network.
 dependencies = []
 
 [project.optional-dependencies]
