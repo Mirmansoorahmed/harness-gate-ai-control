@@ -1,0 +1,33 @@
+# HarnessGate PR gate template — copy to .github/workflows/harness-gate-ci.yml.
+#
+# This runs the promotion gate as a required status check on pull requests that
+# touch agent harness / rules / memory files. It is a template: this repo never
+# commits workflow files (the push token lacks the `workflow` scope), so enable
+# it manually.
+name: harness-gate
+on:
+  pull_request:
+    paths:
+      - "harness_config.yaml"
+      - "prompt_rules.md"
+      - "tool_allowlist.yaml"
+      - "lessons.md"
+      - ".cursor/rules/**"
+      - "CLAUDE.md"
+      - "AGENTS.md"
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    env:
+      HARNESS_GATE_PROVIDER: mock
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+      - run: uv python install 3.11
+      - run: uv sync
+      # Build a proposed-diff JSON from the PR changes, then gate it. The step
+      # below is illustrative; wire it to your own diff extractor. The gate
+      # returns a non-zero exit code on REJECTED so the check fails.
+      - name: Run HarnessGate check-diff
+        run: |
+          uv run harness-gate check-diff proposed_diff.json --lkg lkg_files.json

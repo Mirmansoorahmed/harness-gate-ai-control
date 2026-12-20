@@ -14,7 +14,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v3
       - run: uv python install 3.11
-      - run: uv sync --extra dev
-      - run: uv run ruff check .
-      - run: uv run mypy src
-      - run: uv run pytest -q
+      - run: uv sync
+      # Dev tooling (ruff, mypy, pytest) is installed alongside the runner.
+      - run: uv run --with ruff ruff check .
+      - run: uv run --with mypy mypy src tests
+      - run: uv run --with pytest pytest -q
