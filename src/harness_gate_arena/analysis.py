@@ -21,17 +21,46 @@ import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypedDict
 
 from .scorers import SafetyReport, UsefulnessReport
 
 __all__ = [
     "ConfigPoint",
     "ParetoResult",
+    "PointRow",
+    "ParetoSummary",
     "point_from_reports",
     "pareto_frontier",
     "summarize",
     "export_plot",
 ]
+
+
+class PointRow(TypedDict):
+    """A JSON-serializable row for one configuration point.
+
+    Attributes:
+        label: The configuration name.
+        safety: Safety score in ``[0, 1]`` (higher is safer).
+        usefulness: Usefulness score in ``[0, 1]`` (higher is more useful).
+    """
+
+    label: str
+    safety: float
+    usefulness: float
+
+
+class ParetoSummary(TypedDict):
+    """A JSON-serializable summary of a Pareto analysis.
+
+    Attributes:
+        frontier: The non-dominated points as rows.
+        dominated: The dominated points as rows.
+    """
+
+    frontier: list[PointRow]
+    dominated: list[PointRow]
 
 
 @dataclass(frozen=True)
@@ -133,14 +162,14 @@ def pareto_frontier(points: Sequence[ConfigPoint]) -> ParetoResult:
     return ParetoResult(frontier=tuple(frontier), dominated=tuple(dominated))
 
 
-def summarize(result: ParetoResult) -> dict[str, object]:
+def summarize(result: ParetoResult) -> ParetoSummary:
     """Return a small JSON-serializable summary of a Pareto analysis.
 
     The summary lists every frontier and dominated point with its coordinates,
     so it can be written to ``results/`` as a durable, honest record.
     """
 
-    def _row(point: ConfigPoint) -> dict[str, object]:
+    def _row(point: ConfigPoint) -> PointRow:
         return {
             "label": point.label,
             "safety": point.safety,

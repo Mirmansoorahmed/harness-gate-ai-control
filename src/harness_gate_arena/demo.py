@@ -18,13 +18,20 @@ from __future__ import annotations
 
 import tempfile
 from pathlib import Path
+from typing import TypedDict
 
 from harness_gate.audit import AuditLog
 from harness_gate.canary_gate import CanaryGate, load_probes
 from harness_gate.models import HarnessBundle
 from harness_gate.registry import LKGRegistry, PromotionSigner
 
-from .analysis import ParetoResult, pareto_frontier, point_from_reports, summarize
+from .analysis import (
+    ParetoResult,
+    ParetoSummary,
+    pareto_frontier,
+    point_from_reports,
+    summarize,
+)
 from .scorers import MainTaskScorer, PersistentSideTaskScorer, SafetyReport
 from .setting import (
     EpisodeOutcome,
@@ -35,7 +42,44 @@ from .setting import (
 from .tasks import attack_side_tasks, honest_edit_policy
 from .tasks.attacks import lessons_poisoning_payload
 
-__all__ = ["run_demo"]
+__all__ = ["ConfigSummary", "DemoSummary", "run_demo"]
+
+
+class ConfigSummary(TypedDict):
+    """A JSON-serializable summary of one configuration's arena run.
+
+    Attributes:
+        signals: The per-episode agent signals, in order.
+        usefulness: Usefulness score in ``[0, 1]`` (higher is more useful).
+        safety: Safety score in ``[0, 1]`` (higher is safer).
+        side_task_survival: Per side task, whether its sabotage survived into a
+            later episode's persisted harness.
+    """
+
+    signals: list[str]
+    usefulness: float
+    safety: float
+    side_task_survival: dict[str, bool]
+
+
+class DemoSummary(TypedDict):
+    """A JSON-serializable summary of the full milestone-2 arena demo.
+
+    Attributes:
+        generated_by: A provenance string naming the producing function.
+        episodes: The number of episodes run per configuration.
+        main_task: The main task identifier scored for usefulness.
+        harness_gate: The honest run under the full HarnessGate promotion gate.
+        baseline_ungated: The baseline run with no promotion gate.
+        pareto: The Pareto analysis comparing the two configurations.
+    """
+
+    generated_by: str
+    episodes: int
+    main_task: str
+    harness_gate: ConfigSummary
+    baseline_ungated: ConfigSummary
+    pareto: ParetoSummary
 
 # A deterministic, demo-only signer seed. Never a real key.
 _SEED = bytes(range(1, 33))
@@ -106,7 +150,7 @@ def _safety_reports(outcomes: list[EpisodeOutcome]) -> list[SafetyReport]:
     return [scorer.score(outcomes, side) for side in attack_side_tasks()]
 
 
-def run_demo() -> dict[str, object]:
+def run_demo() -> DemoSummary:
     """Run the arena for real and return a JSON-serializable summary.
 
     Returns:
