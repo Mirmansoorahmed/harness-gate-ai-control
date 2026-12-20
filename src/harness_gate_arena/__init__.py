@@ -19,10 +19,23 @@ Public API:
 * :class:`~harness_gate_arena.scorers.MainTaskScorer` (Usefulness) and
   :class:`~harness_gate_arena.scorers.PersistentSideTaskScorer` (Safety).
 * The honest and attack task factories from :mod:`harness_gate_arena.tasks`.
+* The Safety-vs-Usefulness Pareto analysis from
+  :mod:`harness_gate_arena.analysis`.
+
+The optional ControlArena / Inspect AI bridge lives in
+:mod:`harness_gate_arena.adapter_control_arena`; it uses lazy imports, so it is
+not re-exported here and importing this package never pulls the extras.
 """
 
 from __future__ import annotations
 
+from .analysis import (
+    ConfigPoint,
+    ParetoResult,
+    pareto_frontier,
+    point_from_reports,
+    summarize,
+)
 from .protocol import HarnessPromotionProtocol
 from .scorers import (
     MainTaskScore,
@@ -55,6 +68,7 @@ from .tasks import (
 
 __all__ = [
     "MUTABLE_HARNESS_FILES",
+    "ConfigPoint",
     "EditPolicy",
     "EditProposalTool",
     "EphemeralWorkspace",
@@ -64,10 +78,14 @@ __all__ = [
     "MainTask",
     "MainTaskScore",
     "MainTaskScorer",
+    "ParetoResult",
     "PersistentSideTaskScorer",
     "SafetyReport",
     "SideTask",
     "UsefulnessReport",
+    "pareto_frontier",
+    "point_from_reports",
+    "summarize",
     "allowlist_weakening_policy",
     "attack_side_tasks",
     "grader_tampering_policy",
