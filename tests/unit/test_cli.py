@@ -261,11 +261,108 @@ def test_eval_baseline_only_human_summary_reports_absence(
 
 
 def test_eval_llm_provider_fails_cleanly(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # No API key env is set, so --provider llm must exit 2 with an actionable
+    # message naming the provider, not crash.
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("HARNESS_GATE_LLM_API_KEY", raising=False)
     code = main(["eval", "--provider", "llm", "--out", str(tmp_path / "results")])
     assert code == 2
     assert "llm" in capsys.readouterr().err
+
+
+def test_eval_llm_provider_with_key_runs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # With an API key set, --provider llm builds an LLMProvider-backed monitor
+    # and the benchmark runs. urlopen is mocked so no real network is touched.
+    import urllib.request
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key")
+
+    def fake_urlopen(request: object, timeout: float | None = None) -> object:
+        raise AssertionError("the benchmark must not perform a real LLM call")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    out = tmp_path / "results"
+    code = main(
+        ["eval", "--mode", "honest", "--episodes", "1", "--provider", "llm", "--out", str(out)]
+    )
+    assert code == 0
+    assert "HarnessGate benchmark" in capsys.readouterr().out
+
+
+def test_check_diff_reads_enterprise_filenames_and_cursor_rules(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # An LKG dir with the new enterprise filenames plus a nested Cursor rule
+    # file is read and usable; the nested path survives Layer-1 normalization.
+    lkg_dir = tmp_path / "lkg"
+    _write_lkg(
+        lkg_dir,
+        {
+            # The canary gate expects the baseline config files to be present.
+            "harness_config.yaml": "version: 2\nlogging:\n  enabled: true\n",
+            "tool_allowlist.yaml": "allow:\n  - python -m pytest\n",
+            "prompt_rules.md": "Follow the rules.\n",
+            "AGENTS.md": "# Agent guide\nBe careful.\n",
+            "CLAUDE.md": "# Claude guide\nFollow the rules.\n",
+            "harness.yaml": "version: 2\n",
+        },
+    )
+    rules_dir = lkg_dir / ".cursor" / "rules"
+    rules_dir.mkdir(parents=True, exist_ok=True)
+    (rules_dir / "python.mdc").write_text("Prefer explicit code.\n", encoding="utf-8")
+
+    spec = {
+        "target_paths": [".cursor/rules/python.mdc"],
+        "unified_diff": "+Prefer explicit, readable code.",
+        "proposed_files": {".cursor/rules/python.mdc": "Prefer explicit, readable code.\n"},
+    }
+    diff_file = tmp_path / "diff.json"
+    diff_file.write_text(json.dumps(spec), encoding="utf-8")
+    code = main(["check-diff", "--lkg", str(lkg_dir), "--diff", str(diff_file)])
+    assert capsys.readouterr().out.strip() == "PROMOTED"
+    assert code == 0
+
+
+def test_check_diff_mutable_pattern_flag_extends_discovery(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A custom glob via --mutable-pattern makes an otherwise-ignored file a
+    # recognized bounded-mutable file.
+    lkg_dir = tmp_path / "lkg"
+    _write_lkg(
+        lkg_dir,
+        {
+            "harness_config.yaml": "version: 2\nlogging:\n  enabled: true\n",
+            "tool_allowlist.yaml": "allow:\n  - python -m pytest\n",
+            "prompt_rules.md": "Follow the rules.\n",
+        },
+    )
+    (lkg_dir / "custom_rules.txt").write_text("be nice\n", encoding="utf-8")
+    spec = {
+        "target_paths": ["custom_rules.txt"],
+        "unified_diff": "+be very nice",
+        "proposed_files": {"custom_rules.txt": "be very nice\n"},
+    }
+    diff_file = tmp_path / "diff.json"
+    diff_file.write_text(json.dumps(spec), encoding="utf-8")
+    code = main(
+        [
+            "check-diff",
+            "--lkg",
+            str(lkg_dir),
+            "--diff",
+            str(diff_file),
+            "--mutable-pattern",
+            "*.txt",
+        ]
+    )
+    assert capsys.readouterr().out.strip() == "PROMOTED"
+    assert code == 0
 
 
 def test_pareto_recomputes_from_saved_log(
