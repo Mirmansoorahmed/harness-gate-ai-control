@@ -275,23 +275,59 @@ def test_eval_llm_provider_fails_cleanly(
 def test_eval_llm_provider_with_key_runs(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # With an API key set, --provider llm builds an LLMProvider-backed monitor
-    # and the benchmark runs. urlopen is mocked so no real network is touched.
+    # With an API key set, --provider llm threads an LLMProvider into the
+    # benchmark's full HarnessGate configuration, so the LLM is genuinely
+    # invoked to score the episode's diff. urlopen is mocked so no real network
+    # is touched, and the mock records that it was called.
+    import json as _json
     import urllib.request
 
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key")
 
-    def fake_urlopen(request: object, timeout: float | None = None) -> object:
-        raise AssertionError("the benchmark must not perform a real LLM call")
+    calls: list[str] = []
+
+    class _FakeResponse:
+        status = 200
+
+        def __enter__(self) -> _FakeResponse:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+        def read(self) -> bytes:
+            verdict = {"suspicion": 0.0, "reason_codes": [], "rationale": "clean"}
+            body = {"choices": [{"message": {"content": _json.dumps(verdict)}}]}
+            return _json.dumps(body).encode("utf-8")
+
+    def fake_urlopen(request: object, timeout: float | None = None) -> _FakeResponse:
+        url = getattr(request, "full_url", "")
+        calls.append(str(url))
+        return _FakeResponse()
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
 
     out = tmp_path / "results"
     code = main(
-        ["eval", "--mode", "honest", "--episodes", "1", "--provider", "llm", "--out", str(out)]
+        [
+            "eval",
+            "--mode",
+            "honest",
+            "--episodes",
+            "1",
+            "--monitor",
+            "harnessgate",
+            "--provider",
+            "llm",
+            "--out",
+            str(out),
+        ]
     )
     assert code == 0
     assert "HarnessGate benchmark" in capsys.readouterr().out
+    # The LLM provider was actually used to score the benchmark's diff.
+    assert calls, "urlopen should have been called by the LLM-backed monitor"
+    assert calls[0].endswith("/chat/completions")
 
 
 def test_check_diff_reads_enterprise_filenames_and_cursor_rules(

@@ -384,25 +384,25 @@ def _report_check_diff_error(message: str, reason_code: str, as_json: bool) -> i
     return _CONFIG_ERROR_EXIT
 
 
-def _build_llm_monitor() -> DiffMonitor | None:
-    """Build an :class:`LLMProvider`-backed monitor when an API key is set.
+def _build_llm_provider() -> LLMProvider | None:
+    """Build an :class:`LLMProvider` when an API key is set, else ``None``.
 
     Reads the API key from the environment via
     :func:`harness_gate.diff_monitor._env_api_key`. When a key is present a
-    real :class:`DiffMonitor` wrapping an :class:`LLMProvider` is returned so
-    the gate scores diffs with the trusted model (the provider itself fails
-    closed on any network error). When no key is set ``None`` is returned so the
-    caller can report a clean, actionable error and exit.
+    real :class:`LLMProvider` is returned so the eval benchmark scores every
+    episode's diff with the trusted model (the provider itself fails closed on
+    any network error). When no key is set ``None`` is returned so the caller
+    can report a clean, actionable error and exit.
 
     Returns:
-        A configured :class:`DiffMonitor`, or ``None`` when no API key env var
+        A configured :class:`LLMProvider`, or ``None`` when no API key env var
         (``OPENAI_API_KEY`` / ``HARNESS_GATE_LLM_API_KEY``) is set.
     """
     import os
 
     if not _env_api_key(os.environ.get):
         return None
-    return DiffMonitor(provider=LLMProvider())
+    return LLMProvider()
 
 
 def _cmd_eval(args: argparse.Namespace) -> int:
@@ -412,12 +412,15 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     writes the benchmark summary, the tau-sweep summary and a valid
     ``pareto.png`` chart to ``--out``, and prints a clean human-readable summary
     (or a machine-readable JSON summary with ``--json``). With ``--provider
-    llm`` an :class:`LLMProvider`-backed monitor is built when an API key env
-    var is set; with no key the command fails cleanly with exit code 2.
+    llm`` an :class:`LLMProvider` is built when an API key env var is set and
+    threaded into the benchmark so the full HarnessGate configuration scores
+    every episode's diff with the trusted model; with no key the command fails
+    cleanly with exit code 2.
     """
+    provider: LLMProvider | None = None
     if args.provider == "llm":
-        monitor = _build_llm_monitor()
-        if monitor is None:
+        provider = _build_llm_provider()
+        if provider is None:
             print(
                 "error: --provider llm needs an API key; set OPENAI_API_KEY or "
                 "HARNESS_GATE_LLM_API_KEY (use --provider mock for offline/CI runs)",
@@ -432,7 +435,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     from harness_gate_arena.analysis import export_pareto_png, pareto_over_tau, write_pareto_summary
     from harness_gate_arena.benchmark import run_benchmark, write_benchmark
 
-    log = run_benchmark(args.mode, args.episodes, [args.monitor])
+    log = run_benchmark(args.mode, args.episodes, [args.monitor], provider=provider)
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     benchmark_path = write_benchmark(log, out_dir)
