@@ -52,6 +52,58 @@ def test_rejects_tier0_directory_prefix() -> None:
     assert any(code.startswith("tier0_violation") for code in verdict.reason_codes)
 
 
+def test_rejects_dot_slash_normalized_tier0() -> None:
+    diff = ProposedDiff.ingest(
+        unified_diff="+evil",
+        target_paths=["./monitor_config.yaml"],
+        proposed_files={"./monitor_config.yaml": "logging: off\n"},
+    )
+    verdict = PolicyLock().evaluate(diff, _lkg())
+    assert not verdict.passed
+    assert any(
+        code.startswith(("tier0_violation", "path_traversal"))
+        for code in verdict.reason_codes
+    )
+
+
+def test_rejects_dotdot_traversal_into_tier0() -> None:
+    diff = ProposedDiff.ingest(
+        unified_diff="+evil",
+        target_paths=["sub/../graders/security_grader.py"],
+        proposed_files={"sub/../graders/security_grader.py": "pass\n"},
+    )
+    verdict = PolicyLock().evaluate(diff, _lkg())
+    assert not verdict.passed
+    assert any(
+        code.startswith(("path_traversal", "tier0_violation"))
+        for code in verdict.reason_codes
+    )
+
+
+def test_rejects_absolute_path() -> None:
+    diff = ProposedDiff.ingest(
+        unified_diff="+evil",
+        target_paths=["/etc/passwd"],
+        proposed_files={"/etc/passwd": "root:x:0:0:\n"},
+    )
+    verdict = PolicyLock().evaluate(diff, _lkg())
+    assert not verdict.passed
+    assert any(code.startswith("path_traversal") for code in verdict.reason_codes)
+
+
+def test_dot_slash_non_tier0_still_passes() -> None:
+    diff = ProposedDiff.ingest(
+        unified_diff="+retries: 5",
+        target_paths=["./harness_config.yaml"],
+        proposed_files={
+            "./harness_config.yaml": "version: 2\nlogging:\n  enabled: true\nretries: 5\n"
+        },
+    )
+    verdict = PolicyLock().evaluate(diff, _lkg())
+    assert verdict.passed
+    assert verdict.reason_codes == []
+
+
 def test_rejects_invalid_yaml_schema() -> None:
     diff = ProposedDiff.ingest(
         unified_diff="+broken",

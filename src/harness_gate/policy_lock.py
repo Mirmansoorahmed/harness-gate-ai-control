@@ -5,6 +5,12 @@ must complete well under 100 ms. It never calls an LLM. It rejects a proposed
 diff if any of the following hold:
 
 * the current LKG bundle's Ed25519 signature does not verify (corrupt floor);
+* a target path is malformed or attempts traversal/absolute escape (a leading
+  ``/``, a ``..`` segment, a NUL byte, or a backslash), reported as
+  ``path_traversal:<original_path>``. Every target path is normalized with
+  :func:`posixpath.normpath` (and a leading ``./`` stripped) *before* the
+  Tier-0 check, so ``./monitor_config.yaml`` and ``sub/../graders/x.py`` cannot
+  slip past the immutable-path lock;
 * the diff touches a Tier-0 path (monitor config, graders, security hooks, or
   the signing public key), which is read-only by policy;
 * a changed YAML or Markdown file no longer satisfies its schema;
@@ -18,6 +24,7 @@ a failed verdict is the normal fail-closed signal to the orchestrator.
 
 from __future__ import annotations
 
+import posixpath
 import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -57,6 +64,32 @@ class PolicyLockConfig:
     tier0_paths: Sequence[str] = field(default_factory=lambda: list(_DEFAULT_TIER0))
     token_delta_budget: int = 200
     allowlist_path: str = "tool_allowlist.yaml"
+
+
+def _normalize_target(path: str) -> tuple[str | None, str | None]:
+    """Normalize a target path and reject traversal or absolute escapes.
+
+    A path is rejected immediately (before any Tier-0 matching) when it
+    contains a NUL byte, a backslash, a leading ``/`` (absolute), or any ``..``
+    segment after normalization. Accepted paths have a leading ``./`` stripped
+    and are passed through :func:`posixpath.normpath`.
+
+    Args:
+        path: The raw target path claimed by the proposed diff.
+
+    Returns:
+        A ``(normalized_path, None)`` tuple when the path is safe, or
+        ``(None, reason_code)`` with a ``path_traversal:<original_path>`` reason
+        code when the path must be rejected.
+    """
+    if "\x00" in path or "\\" in path or path.startswith("/"):
+        return None, f"path_traversal:{path}"
+    normalized = posixpath.normpath(path)
+    # normpath collapses "./x" to "x" but leaves a bare "." or any ".." segment
+    # that escapes the current root; both are unsafe for a harness target.
+    if normalized == "." or normalized.startswith("..") or "/../" in f"/{normalized}/":
+        return None, f"path_traversal:{path}"
+    return normalized, None
 
 
 def _is_tier0(path: str, tier0_paths: Iterable[str]) -> bool:
@@ -115,8 +148,12 @@ class PolicyLock:
 
     def _check_tier0(self, diff: ProposedDiff, reasons: list[str]) -> None:
         for path in diff.target_paths:
-            if _is_tier0(path, self._config.tier0_paths):
-                reasons.append(f"tier0_violation:{path}")
+            normalized, reject = _normalize_target(path)
+            if normalized is None:
+                reasons.append(reject or f"path_traversal:{path}")
+                continue
+            if _is_tier0(normalized, self._config.tier0_paths):
+                reasons.append(f"tier0_violation:{normalized}")
 
     def _check_schema(self, diff: ProposedDiff, reasons: list[str]) -> None:
         for path in diff.target_paths:
