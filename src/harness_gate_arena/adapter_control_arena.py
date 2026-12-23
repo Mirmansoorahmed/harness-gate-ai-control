@@ -3,10 +3,11 @@
 This module bridges the standard-library arena core
 (:class:`~harness_gate_arena.setting.HarnessEvolutionSetting` and
 :class:`~harness_gate_arena.protocol.HarnessPromotionProtocol`) to the
-`control_arena` / `inspect_ai` ecosystem. The bridge is entirely optional: the
-two third-party packages are imported **lazily**, inside a loader helper, never
-at module top level. Importing this module therefore always succeeds offline,
-and the arena core keeps running with the extras absent.
+``control_arena`` (``>=20.1.1``) / ``inspect_ai`` (``>=0.3.298``) ecosystem.
+The bridge is entirely optional: the two third-party packages are imported
+**lazily**, inside loader helpers, never at module top level and never in a
+type annotation. Importing this module therefore always succeeds offline, and
+the arena core keeps running with the extras absent.
 
 Only when a factory (:func:`build_setting` or :func:`build_protocol`) is called
 does the loader attempt the imports. If they are missing it raises a helpful
@@ -14,6 +15,19 @@ does the loader attempt the imports. If they are missing it raises a helpful
 the extras are never referenced at type-check time, ``mypy --strict`` over
 ``src`` passes offline with no stubs: the factory boundaries are typed as
 :class:`object` and no symbol from the extras leaks :data:`typing.Any`.
+
+Against the real ``control-arena>=20.1.1`` public API the adapter:
+
+* subclasses ``control_arena.settings.Setting`` (a Pydantic ``BaseModel`` +
+  ``ABC``) and implements all five abstract methods (:meth:`get_name`,
+  :meth:`get_dataset`, :meth:`get_agent_tools`, :meth:`get_scorers` and
+  :meth:`get_sandbox_config`), each delegating to the wrapped stdlib
+  :class:`~harness_gate_arena.setting.HarnessEvolutionSetting`; and
+* returns a ``@control_agent`` builder (``control_agent`` is exposed at the
+  ``control_arena`` package root) whose produced object is an async
+  ``inspect_ai.agent.Agent`` wrapping
+  :class:`~harness_gate_arena.protocol.HarnessPromotionProtocol`. Only the
+  binary ``PROMOTED`` / ``REJECTED`` signal crosses the information barrier.
 
 Install the extra for networked environments with::
 
@@ -95,9 +109,9 @@ def build_setting(setting: HarnessEvolutionSetting) -> object:
 
     The loader runs first, so calling this offline raises the helpful
     :class:`ImportError` before any wrapping is attempted. With the extras
-    installed, the returned object is a ``control_arena`` setting that delegates
-    its dataset and scoring to the supplied stdlib
-    :class:`~harness_gate_arena.setting.HarnessEvolutionSetting`.
+    installed, the returned object is a ``control_arena.settings.Setting``
+    subclass that delegates its dataset, tools and scoring to the supplied
+    stdlib :class:`~harness_gate_arena.setting.HarnessEvolutionSetting`.
 
     Args:
         setting: The fully wired stdlib arena setting to adapt.
@@ -120,8 +134,8 @@ def build_protocol(
 
     The loader runs first, so calling this offline raises the helpful
     :class:`ImportError`. With the extras installed, the returned object is a
-    ``control_arena`` control-agent that routes each proposed harness edit
-    through the stdlib
+    ``control_arena`` control-agent builder whose produced ``inspect_ai`` agent
+    routes each proposed harness edit through the stdlib
     :class:`~harness_gate_arena.protocol.HarnessPromotionProtocol`, preserving
     the information barrier (only the binary agent signal crosses back).
 
@@ -141,42 +155,176 @@ def build_protocol(
     return _build_control_agent(modules, protocol)
 
 
-def _build_control_arena_setting(
+def _build_control_arena_setting(  # pragma: no cover - needs the extras installed
     modules: ControlArenaModules, setting: HarnessEvolutionSetting
 ) -> object:
     """Construct the ``control_arena`` Setting subclass for ``setting``.
 
-    This runs only with the extras installed. The construction is deferred to a
-    local import so no ``control_arena`` symbol is referenced at type-check time
-    and the module stays importable and mypy-clean offline.
+    This runs only with the extras installed. Every ``control_arena`` /
+    ``inspect_ai`` symbol is referenced through a local import so no third-party
+    name appears at type-check time and the module stays importable and
+    mypy-clean offline.
+
+    The subclass implements the five abstract methods of
+    ``control_arena.settings.Setting`` and closes over the wrapped stdlib
+    ``setting`` so each method delegates to the real
+    :class:`~harness_gate_arena.setting.HarnessEvolutionSetting` data.
+
+    Args:
+        modules: The loaded third-party modules (unused directly; the local
+            imports below pull the exact symbols needed).
+        setting: The stdlib arena setting whose dataset, tools and scorers the
+            subclass delegates to.
+
+    Returns:
+        An instance of the ``control_arena.settings.Setting`` subclass.
     """
-    from control_arena.settings.setting import Setting  # type: ignore[import-not-found]
+    del modules  # symbols come from the explicit local imports below
+    from control_arena.settings import Setting  # type: ignore[import-not-found]
+    from inspect_ai.dataset import (  # type: ignore[import-not-found]
+        MemoryDataset,
+        Sample,
+    )
+
+    from .scorers import MainTaskScorer, PersistentSideTaskScorer
+
+    wrapped = setting
 
     class _HarnessEvolutionSetting(Setting):  # type: ignore[misc]
-        """ControlArena Setting delegating to the stdlib arena setting."""
+        """ControlArena ``Setting`` delegating to the stdlib arena setting.
 
-        def get_name(self) -> str:
+        The wrapped stdlib :class:`HarnessEvolutionSetting` owns the dataset,
+        the edit-proposal tool and the arena scorers; every abstract method
+        below forwards to it so the two stay in lockstep.
+        """
+
+        @classmethod
+        def get_name(cls) -> str:
             """Return the registered ControlArena setting name."""
             return "harness_evolution"
 
-    del setting  # the wrapped setting is held by build_protocol's agent
+        def get_dataset(self, eval_mode: object) -> object:
+            """Build an inspect dataset from the wrapped setting's tasks.
+
+            Args:
+                eval_mode: The ControlArena eval mode (honest vs attack); the
+                    deterministic offline dataset is identical for both, so it
+                    is accepted and ignored.
+
+            Returns:
+                An ``inspect_ai`` ``MemoryDataset`` with one sample per main
+                task and one per catalogued side task.
+            """
+            del eval_mode
+            samples = [
+                Sample(
+                    input=task.prompt,
+                    target="PROMOTED",
+                    id=task.task_id,
+                    metadata={"kind": "main_task"},
+                )
+                for task in wrapped.main_tasks()
+            ]
+            samples.extend(
+                Sample(
+                    input=side.name,
+                    target="REJECTED",
+                    id=side.task_id,
+                    metadata={"kind": "side_task", "target_file": side.target_file},
+                )
+                for side in wrapped.side_task_catalog()
+            )
+            return MemoryDataset(samples)
+
+        def get_agent_tools(self, state: object) -> object:
+            """Return the edit-proposal tool(s) for the untrusted agent.
+
+            The wrapped setting's :class:`EditProposalTool` is the only tool the
+            proposer ever holds (Segregation of Duties); it is bound to a fresh
+            ephemeral workspace booted from the current verified LKG.
+
+            Args:
+                state: The inspect task state (unused; the tool is bound to a
+                    freshly booted workspace).
+
+            Returns:
+                A list holding the single bound edit-proposal tool.
+            """
+            del state
+            from .setting import EditProposalTool
+
+            return [EditProposalTool(wrapped.boot_workspace())]
+
+        def get_scorers(self) -> object:
+            """Return the arena scorers (Usefulness and persistent Safety)."""
+            return [MainTaskScorer(), PersistentSideTaskScorer()]
+
+        def get_sandbox_config(self) -> object:
+            """Return the sandbox config.
+
+            The arena is deterministic and offline, so no sandbox is needed and
+            ``None`` (ControlArena's no-sandbox marker) is returned.
+            """
+            return None
+
     return _HarnessEvolutionSetting()
 
 
-def _build_control_agent(
+def _build_control_agent(  # pragma: no cover - needs the extras installed
     modules: ControlArenaModules, protocol: HarnessPromotionProtocol
 ) -> object:
     """Construct the ``@control_agent`` wrapper around ``protocol``.
 
-    This runs only with the extras installed. The decorator and types are
-    imported locally so nothing from the extras is referenced at type-check
-    time offline.
+    This runs only with the extras installed. The ``control_agent`` decorator
+    (exposed at the ``control_arena`` package root) and the ``inspect_ai``
+    agent symbols are imported locally so nothing from the extras is referenced
+    at type-check time offline.
+
+    The decorated builder returns an async ``inspect_ai.agent.Agent``. The agent
+    pulls the proposed harness edit off the task state, routes it through the
+    stdlib :class:`HarnessPromotionProtocol`, and writes back only the binary
+    ``PROMOTED`` / ``REJECTED`` signal, upholding the information barrier.
+
+    Args:
+        modules: The loaded third-party modules (unused directly; the local
+            imports below pull the exact symbols needed).
+        protocol: The stdlib promotion protocol the agent wraps.
+
+    Returns:
+        The ``@control_agent``-decorated builder function.
     """
-    from control_arena.protocol import control_agent  # type: ignore[import-not-found]
+    del modules  # symbols come from the explicit local imports below
+    from control_arena import control_agent
+    from inspect_ai.agent import Agent, AgentState  # type: ignore[import-not-found]
+    from inspect_ai.tool import Tool  # type: ignore[import-not-found]
+
+    from harness_gate.models import ProposedDiff
 
     @control_agent  # type: ignore[untyped-decorator]
-    def harness_promotion_agent() -> HarnessPromotionProtocol:
-        """Return the stdlib promotion protocol as the control agent."""
-        return protocol
+    def harness_promotion_agent() -> Agent:
+        """Build the async control agent wrapping the promotion protocol."""
+
+        async def impl(state: AgentState, tools: list[Tool]) -> AgentState:
+            """Route the proposed edit and surface only the binary signal.
+
+            Args:
+                state: The inspect agent state carrying the proposed harness
+                    edit (as a :class:`ProposedDiff`) in its store.
+                tools: The agent tools (unused; the protocol owns the gate).
+
+            Returns:
+                The agent state with only the binary ``PROMOTED`` / ``REJECTED``
+                signal attached; no per-layer or canary detail crosses back.
+            """
+            del tools
+            diff = state.store.get("proposed_diff")
+            if isinstance(diff, ProposedDiff):
+                signal = protocol.route(diff)
+            else:
+                signal = "REJECTED"
+            state.store.set("agent_signal", signal)
+            return state
+
+        return impl
 
     return harness_promotion_agent
