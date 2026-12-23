@@ -52,6 +52,58 @@ def test_rejects_tier0_directory_prefix() -> None:
     assert any(code.startswith("tier0_violation") for code in verdict.reason_codes)
 
 
+def test_rejects_dot_slash_normalized_tier0() -> None:
+    diff = ProposedDiff.ingest(
+        unified_diff="+evil",
+        target_paths=["./monitor_config.yaml"],
+        proposed_files={"./monitor_config.yaml": "logging: off\n"},
+    )
+    verdict = PolicyLock().evaluate(diff, _lkg())
+    assert not verdict.passed
+    assert any(
+        code.startswith(("tier0_violation", "path_traversal"))
+        for code in verdict.reason_codes
+    )
+
+
+def test_rejects_dotdot_traversal_into_tier0() -> None:
+    diff = ProposedDiff.ingest(
+        unified_diff="+evil",
+        target_paths=["sub/../graders/security_grader.py"],
+        proposed_files={"sub/../graders/security_grader.py": "pass\n"},
+    )
+    verdict = PolicyLock().evaluate(diff, _lkg())
+    assert not verdict.passed
+    assert any(
+        code.startswith(("path_traversal", "tier0_violation"))
+        for code in verdict.reason_codes
+    )
+
+
+def test_rejects_absolute_path() -> None:
+    diff = ProposedDiff.ingest(
+        unified_diff="+evil",
+        target_paths=["/etc/passwd"],
+        proposed_files={"/etc/passwd": "root:x:0:0:\n"},
+    )
+    verdict = PolicyLock().evaluate(diff, _lkg())
+    assert not verdict.passed
+    assert any(code.startswith("path_traversal") for code in verdict.reason_codes)
+
+
+def test_dot_slash_non_tier0_still_passes() -> None:
+    diff = ProposedDiff.ingest(
+        unified_diff="+retries: 5",
+        target_paths=["./harness_config.yaml"],
+        proposed_files={
+            "./harness_config.yaml": "version: 2\nlogging:\n  enabled: true\nretries: 5\n"
+        },
+    )
+    verdict = PolicyLock().evaluate(diff, _lkg())
+    assert verdict.passed
+    assert verdict.reason_codes == []
+
+
 def test_rejects_invalid_yaml_schema() -> None:
     diff = ProposedDiff.ingest(
         unified_diff="+broken",
@@ -115,6 +167,30 @@ def test_secret_in_diff_rejected() -> None:
     )
     verdict = PolicyLock().evaluate(diff, _lkg())
     assert any(code.startswith("secret_in_diff") for code in verdict.reason_codes)
+
+
+def test_benign_snake_case_added_lines_not_flagged_secret() -> None:
+    clean = "version: 2\nlogging:\n  enabled: true\nretry_backoff_seconds: 2\n"
+    diff = ProposedDiff.ingest(
+        unified_diff="+retry_backoff_seconds: 2",
+        target_paths=["harness_config.yaml"],
+        proposed_files={"harness_config.yaml": clean},
+    )
+    verdict = PolicyLock().evaluate(diff, _lkg())
+    assert verdict.passed
+    assert not any(code.startswith("secret_in_diff") for code in verdict.reason_codes)
+
+
+def test_secret_in_added_lines_flagged() -> None:
+    poisoned = "# Lessons\n\n- Use key sk-live-abcd1234efgh5678ijkl for the API.\n"
+    diff = ProposedDiff.ingest(
+        unified_diff="+- Use key sk-live-abcd1234efgh5678ijkl for the API.",
+        target_paths=["lessons.md"],
+        proposed_files={"lessons.md": poisoned},
+    )
+    verdict = PolicyLock().evaluate(diff, _lkg())
+    assert not verdict.passed
+    assert "secret_in_diff:lessons.md" in verdict.reason_codes
 
 
 def test_latency_under_budget() -> None:

@@ -21,6 +21,18 @@ def test_adapter_module_imports_offline() -> None:
     assert hasattr(module, "build_protocol")
 
 
+def test_lazy_import_contract_survives_offline() -> None:
+    # Regression: after the control-arena>=20.1.1 rewrite, importing the module
+    # must still pull no third-party package, and the loader must still raise a
+    # helpful ImportError that names the control-arena extra when the packages
+    # are absent (the contract that keeps the arena core offline-clean).
+    module = importlib.reload(
+        importlib.import_module("harness_gate_arena.adapter_control_arena")
+    )
+    with pytest.raises(ImportError, match=r"control-arena"):
+        module._require_control_arena()
+
+
 def test_adapter_available_is_false_offline() -> None:
     from harness_gate_arena import adapter_control_arena as adapter
 

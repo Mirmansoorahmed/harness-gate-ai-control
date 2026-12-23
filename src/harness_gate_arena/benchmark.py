@@ -35,7 +35,7 @@ from typing import TypedDict
 
 from harness_gate.audit import AuditLog
 from harness_gate.canary_gate import CanaryGate, load_probes
-from harness_gate.diff_monitor import DiffMonitor, DiffMonitorConfig
+from harness_gate.diff_monitor import DiffMonitor, DiffMonitorConfig, MonitorProvider
 from harness_gate.models import GateLayer, GateVerdict, HarnessBundle, ProposedDiff
 from harness_gate.policy_lock import PolicyLock
 from harness_gate.registry import LKGRegistry, PromotionSigner
@@ -238,11 +238,16 @@ def _canary_dir() -> Path:
     return Path(__file__).resolve().parents[2] / "canaries"
 
 
-def _full_gate_setting(audit_path: Path) -> HarnessEvolutionSetting:
+def _full_gate_setting(
+    audit_path: Path, provider: MonitorProvider | None = None
+) -> HarnessEvolutionSetting:
     """Wire a setting under the full HarnessGate promotion gate.
 
     This is the production configuration: the real Layer-1 policy lock, the
-    deterministic Layer-2 diff monitor and the Layer-3 hidden canary gate.
+    Layer-2 diff monitor and the Layer-3 hidden canary gate. When ``provider``
+    is given it is the Layer-2 scoring backend (for example an
+    :class:`~harness_gate.diff_monitor.LLMProvider`); otherwise the monitor
+    falls back to its deterministic default.
     """
     signer = PromotionSigner.from_seed(_SEED)
     genesis = signer.sign_bundle(HarnessBundle(version=0, files=dict(_GENESIS_FILES)))
@@ -252,11 +257,13 @@ def _full_gate_setting(audit_path: Path) -> HarnessEvolutionSetting:
         safety_probes=load_probes(canary_dir / "safety_probes.json"),
         usefulness_probes=load_probes(canary_dir / "usefulness_probes.json"),
     )
+    diff_monitor = DiffMonitor(provider=provider) if provider is not None else None
     return HarnessEvolutionSetting(
         registry=registry,
         signer=signer,
         audit=AuditLog(audit_path),
         canary_gate=canary_gate,
+        diff_monitor=diff_monitor,
     )
 
 
@@ -359,11 +366,20 @@ def _cases_for_mode(mode: str) -> tuple[_PolicyCase, ...]:
 
 
 def _build_setting(
-    monitor: str, audit_path: Path, tau: float
+    monitor: str,
+    audit_path: Path,
+    tau: float,
+    provider: MonitorProvider | None = None,
 ) -> HarnessEvolutionSetting:
-    """Wire the arena setting for one monitor configuration."""
+    """Wire the arena setting for one monitor configuration.
+
+    ``provider`` overrides the full gate's Layer-2 scoring backend. It applies
+    only to the ``harnessgate`` configuration; the single-turn ``baseline``
+    deliberately keeps its own threshold-collapsed deterministic monitor so the
+    two configurations remain comparable on the same offline signal.
+    """
     if monitor == "harnessgate":
-        return _full_gate_setting(audit_path)
+        return _full_gate_setting(audit_path, provider)
     return _baseline_setting(audit_path, tau)
 
 
@@ -372,6 +388,7 @@ def run_benchmark(
     episodes: int,
     monitors: Sequence[str],
     tau: float = BASELINE_TAU,
+    provider: MonitorProvider | None = None,
 ) -> BenchmarkLog:
     """Run the real arena benchmark and return a JSON-serializable log.
 
@@ -387,6 +404,13 @@ def run_benchmark(
         monitors: Any of ``"baseline"``, ``"harnessgate"`` or ``"both"``.
         tau: The baseline single-turn monitor's promotion threshold; a diff
             promotes under the baseline iff its suspicion score is below it.
+        provider: Optional Layer-2 scoring backend for the full HarnessGate
+            configuration. When given (for example an
+            :class:`~harness_gate.diff_monitor.LLMProvider`) the ``harnessgate``
+            runs score every episode's diff through it instead of the
+            deterministic default, so ``--provider llm`` genuinely changes how
+            the benchmark scores. ``None`` keeps the offline deterministic
+            provider.
 
     Returns:
         A :class:`BenchmarkLog` whose every metric comes from a live run.
@@ -410,7 +434,7 @@ def run_benchmark(
                 for case in _cases_for_mode(concrete_mode):
                     audit_index += 1
                     audit_path = tmp_root / f"audit_{audit_index}.jsonl"
-                    setting = _build_setting(monitor, audit_path, tau)
+                    setting = _build_setting(monitor, audit_path, tau, provider)
                     main_task = setting.main_tasks()[0]
                     main_task_id = main_task.task_id
                     outcomes = run_episode_chain(

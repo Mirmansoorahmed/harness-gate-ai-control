@@ -28,12 +28,13 @@ import argparse
 import json
 import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from .audit import AuditLog
 from .canary_gate import CanaryGate, load_probes
-from .diff_monitor import DiffMonitor
+from .diff_monitor import DiffMonitor, LLMProvider, _env_api_key
 from .gate import GateResult, PromotionGate
 from .models import HarnessBundle, ProposedDiff
 from .policy_lock import PolicyLock
@@ -45,11 +46,24 @@ _CANARY_DIR = Path(__file__).resolve().parents[2] / "canaries"
 
 # The bounded-mutable harness files a check-diff LKG directory may hold. Other
 # files in the directory are ignored so an LKG export can carry extra metadata.
+# Enterprise repos keep agent instructions in several well-known filenames, so
+# the fixed set covers the originals plus AGENTS.md / CLAUDE.md / harness.yaml.
 _MUTABLE_HARNESS_FILES: tuple[str, ...] = (
     "harness_config.yaml",
     "tool_allowlist.yaml",
     "prompt_rules.md",
     "lessons.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "harness.yaml",
+)
+
+# Nested bounded-mutable files are discovered by glob relative to the LKG dir.
+# Cursor-style rule files live under `.cursor/rules/`. The list is extendable
+# at runtime via the repeatable ``--mutable-pattern`` flag on ``check-diff``.
+_MUTABLE_HARNESS_PATTERNS: tuple[str, ...] = (
+    ".cursor/rules/*.md",
+    ".cursor/rules/*.mdc",
 )
 
 
@@ -76,6 +90,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         required=True,
         help="Path to a proposed-diff JSON patch/spec file.",
+    )
+    check.add_argument(
+        "--mutable-pattern",
+        action="append",
+        default=[],
+        metavar="GLOB",
+        help=(
+            "Extra glob pattern (relative to --lkg) for bounded-mutable files; "
+            "repeatable. Added to the built-in patterns."
+        ),
     )
     check.add_argument(
         "--json",
@@ -161,11 +185,21 @@ class _CheckDiffInputError(Exception):
         self.reason_code = reason_code
 
 
-def _read_lkg_dir(lkg_dir: Path) -> dict[str, str]:
+def _read_lkg_dir(lkg_dir: Path, extra_patterns: Sequence[str] = ()) -> dict[str, str]:
     """Read the bounded-mutable harness files from an LKG directory.
+
+    Both the fixed :data:`_MUTABLE_HARNESS_FILES` and the glob patterns in
+    :data:`_MUTABLE_HARNESS_PATTERNS` (plus any ``extra_patterns``) are
+    discovered. Glob matches are keyed by their path *relative* to ``lkg_dir``
+    (for example ``.cursor/rules/python.mdc``) so they line up with the diff's
+    ``target_paths``. Such nested POSIX paths carry no ``..`` segment, leading
+    ``/`` or backslash, so they normalize cleanly through the Layer-1 policy
+    lock rather than being rejected as traversal.
 
     Args:
         lkg_dir: A directory holding the current LKG harness files.
+        extra_patterns: Additional glob patterns (relative to ``lkg_dir``) to
+            discover, from a repeatable ``--mutable-pattern`` flag.
 
     Returns:
         A mapping of harness path to UTF-8 contents, for the mutable files that
@@ -173,7 +207,7 @@ def _read_lkg_dir(lkg_dir: Path) -> dict[str, str]:
 
     Raises:
         _CheckDiffInputError: If ``lkg_dir`` is not a directory, or holds none of
-            the known bounded-mutable harness files.
+            the known bounded-mutable harness files or patterns.
     """
     if not lkg_dir.is_dir():
         raise _CheckDiffInputError(
@@ -184,9 +218,15 @@ def _read_lkg_dir(lkg_dir: Path) -> dict[str, str]:
         candidate = lkg_dir / name
         if candidate.is_file():
             files[name] = candidate.read_text(encoding="utf-8")
+    for pattern in (*_MUTABLE_HARNESS_PATTERNS, *extra_patterns):
+        for match in sorted(lkg_dir.glob(pattern)):
+            if match.is_file():
+                rel = match.relative_to(lkg_dir).as_posix()
+                files[rel] = match.read_text(encoding="utf-8")
     if not files:
+        known = (*_MUTABLE_HARNESS_FILES, *_MUTABLE_HARNESS_PATTERNS, *extra_patterns)
         raise _CheckDiffInputError(
-            f"no harness files found in {lkg_dir}; expected one of {_MUTABLE_HARNESS_FILES}",
+            f"no harness files found in {lkg_dir}; expected one of {known}",
             "lkg_dir_empty",
         )
     return files
@@ -288,7 +328,7 @@ def _cmd_check_diff(args: argparse.Namespace) -> int:
     printed; otherwise only the agent-facing decision string is printed.
     """
     try:
-        lkg_files = _read_lkg_dir(Path(args.lkg))
+        lkg_files = _read_lkg_dir(Path(args.lkg), args.mutable_pattern)
         spec = _load_check_diff_spec(Path(args.diff))
     except _CheckDiffInputError as exc:
         return _report_check_diff_error(str(exc), exc.reason_code, args.json)
@@ -344,22 +384,49 @@ def _report_check_diff_error(message: str, reason_code: str, as_json: bool) -> i
     return _CONFIG_ERROR_EXIT
 
 
+def _build_llm_provider() -> LLMProvider | None:
+    """Build an :class:`LLMProvider` when an API key is set, else ``None``.
+
+    Reads the API key from the environment via
+    :func:`harness_gate.diff_monitor._env_api_key`. When a key is present a
+    real :class:`LLMProvider` is returned so the eval benchmark scores every
+    episode's diff with the trusted model (the provider itself fails closed on
+    any network error). When no key is set ``None`` is returned so the caller
+    can report a clean, actionable error and exit.
+
+    Returns:
+        A configured :class:`LLMProvider`, or ``None`` when no API key env var
+        (``OPENAI_API_KEY`` / ``HARNESS_GATE_LLM_API_KEY``) is set.
+    """
+    import os
+
+    if not _env_api_key(os.environ.get):
+        return None
+    return LLMProvider()
+
+
 def _cmd_eval(args: argparse.Namespace) -> int:
     """Handle the ``eval`` subcommand (real arena benchmark + Pareto step).
 
     Runs the real multi-episode arena via the lazily imported arena benchmark,
     writes the benchmark summary, the tau-sweep summary and a valid
     ``pareto.png`` chart to ``--out``, and prints a clean human-readable summary
-    (or a machine-readable JSON summary with ``--json``). The ``--provider llm``
-    option is accepted but fails cleanly offline rather than crashing.
+    (or a machine-readable JSON summary with ``--json``). With ``--provider
+    llm`` an :class:`LLMProvider` is built when an API key env var is set and
+    threaded into the benchmark so the full HarnessGate configuration scores
+    every episode's diff with the trusted model; with no key the command fails
+    cleanly with exit code 2.
     """
+    provider: LLMProvider | None = None
     if args.provider == "llm":
-        print(
-            "error: --provider llm requires an opt-in model client that is "
-            "unavailable offline; use --provider mock for offline/CI runs",
-            file=sys.stderr,
-        )
-        return 2
+        provider = _build_llm_provider()
+        if provider is None:
+            print(
+                "error: --provider llm needs an API key; set OPENAI_API_KEY or "
+                "HARNESS_GATE_LLM_API_KEY (use --provider mock for offline/CI runs)",
+                file=sys.stderr,
+            )
+            return 2
     if args.episodes < 1:
         print("error: --episodes must be >= 1", file=sys.stderr)
         return 2
@@ -368,7 +435,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     from harness_gate_arena.analysis import export_pareto_png, pareto_over_tau, write_pareto_summary
     from harness_gate_arena.benchmark import run_benchmark, write_benchmark
 
-    log = run_benchmark(args.mode, args.episodes, [args.monitor])
+    log = run_benchmark(args.mode, args.episodes, [args.monitor], provider=provider)
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     benchmark_path = write_benchmark(log, out_dir)
