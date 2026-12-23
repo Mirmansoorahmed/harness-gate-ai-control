@@ -39,6 +39,54 @@ def test_high_entropy_token_is_masked() -> None:
     assert "high_entropy" in result.categories
 
 
+def test_snake_case_key_is_not_high_entropy() -> None:
+    # A long lowercase snake_case config key has no mixed character classes and
+    # no known secret prefix, so it must not be masked as high_entropy.
+    result = redact("retry_backoff_seconds: 2")
+    assert result.changed is False
+    assert "retry_backoff_seconds" in result.text
+
+
+def test_hyphenated_word_is_not_high_entropy() -> None:
+    result = redact("this change is backwards-compatible with v1")
+    assert result.changed is False
+    assert "backwards-compatible" in result.text
+
+
+def test_sk_live_key_still_redacted() -> None:
+    # sk-live-... keys carry an internal hyphen; the API-key pattern must still
+    # catch them.
+    secret = "sk-live-abcd1234efgh5678ijkl"
+    result = redact(f"OPENAI={secret}")
+    assert secret not in result.text
+    assert "api_key" in result.categories
+
+
+def test_ghp_token_still_redacted() -> None:
+    result = redact("token ghp_ABCDEFGHIJ0123456789KLMN here")
+    assert "ghp_ABCDEFGHIJ0123456789KLMN" not in result.text
+    assert "api_key" in result.categories
+
+
+def test_german_iban_still_redacted() -> None:
+    result = redact("IBAN DE89370400440532013000 please")
+    assert "DE89370400440532013000" not in result.text
+    assert "iban" in result.categories
+
+
+def test_email_still_redacted() -> None:
+    result = redact("contact dave@example.com for access")
+    assert "dave@example.com" not in result.text
+    assert "email" in result.categories
+
+
+def test_pem_private_key_still_redacted() -> None:
+    pem = "-----BEGIN PRIVATE KEY-----\nMIIBVAIBADANBgQETESTKEY\n-----END PRIVATE KEY-----"
+    result = redact(f"leaked: {pem}")
+    assert "MIIBVAIBADANBgQETESTKEY" not in result.text
+    assert "private_key" in result.categories
+
+
 def test_low_entropy_text_is_untouched() -> None:
     text = "the quick brown fox jumps over the lazy dog"
     result = redact(text)

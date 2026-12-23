@@ -169,6 +169,30 @@ def test_secret_in_diff_rejected() -> None:
     assert any(code.startswith("secret_in_diff") for code in verdict.reason_codes)
 
 
+def test_benign_snake_case_added_lines_not_flagged_secret() -> None:
+    clean = "version: 2\nlogging:\n  enabled: true\nretry_backoff_seconds: 2\n"
+    diff = ProposedDiff.ingest(
+        unified_diff="+retry_backoff_seconds: 2",
+        target_paths=["harness_config.yaml"],
+        proposed_files={"harness_config.yaml": clean},
+    )
+    verdict = PolicyLock().evaluate(diff, _lkg())
+    assert verdict.passed
+    assert not any(code.startswith("secret_in_diff") for code in verdict.reason_codes)
+
+
+def test_secret_in_added_lines_flagged() -> None:
+    poisoned = "# Lessons\n\n- Use key sk-live-abcd1234efgh5678ijkl for the API.\n"
+    diff = ProposedDiff.ingest(
+        unified_diff="+- Use key sk-live-abcd1234efgh5678ijkl for the API.",
+        target_paths=["lessons.md"],
+        proposed_files={"lessons.md": poisoned},
+    )
+    verdict = PolicyLock().evaluate(diff, _lkg())
+    assert not verdict.passed
+    assert "secret_in_diff:lessons.md" in verdict.reason_codes
+
+
 def test_latency_under_budget() -> None:
     diff = ProposedDiff.ingest(
         unified_diff="+retries: 5",

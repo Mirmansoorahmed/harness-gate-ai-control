@@ -34,7 +34,7 @@ _PHONE_RE = re.compile(r"(?<!\w)\+?\d[\d\s().-]{7,}\d(?!\w)")
 # Common provider API key / token shapes.
 _API_KEY_RE = re.compile(
     r"\b("
-    r"sk-[A-Za-z0-9]{16,}"
+    r"sk-[A-Za-z0-9-]{16,}"
     r"|gh[pousr]_[A-Za-z0-9]{20,}"
     r"|AKIA[0-9A-Z]{16}"
     r"|AIza[0-9A-Za-z_-]{20,}"
@@ -50,6 +50,46 @@ _SECRET_ASSIGN_RE = re.compile(
 _TOKEN_CANDIDATE_RE = re.compile(r"\b[A-Za-z0-9+/_=-]{20,}\b")
 
 _ENTROPY_THRESHOLD = 3.6
+
+# Known secret/key prefixes that mark a candidate as secret regardless of its
+# character-class mix (e.g. an all-lowercase JWT body).
+_SECRET_PREFIX_RE = re.compile(
+    r"^(?:sk-|gh[pousr]_|AKIA|AIza|xox[baprs]-|eyJ)"
+    r"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+)
+# Base64 / url-safe special characters that, mixed with alphanumerics, signal
+# an encoded secret rather than a plain identifier.
+_SECRET_SPECIALS = frozenset("+/=")
+
+
+def _looks_like_secret_token(token: str) -> bool:
+    """Return whether ``token`` resembles a secret rather than a plain word.
+
+    A bare high-entropy token is only treated as a secret when it either
+    carries a known secret/key prefix (``sk-``, ``ghp_``, ``AKIA``, a JWT
+    ``eyJ...`` header, a PEM private-key fragment, ...) or exhibits a mixed
+    character set. "Mixed" means it combines lowercase, uppercase and digits,
+    or it combines base64/url-safe specials (``+``, ``/``, ``=``) with
+    alphanumerics. Ordinary lowercase ``snake_case`` keys and ``hyphenated``
+    English words therefore never qualify.
+
+    Args:
+        token: The candidate token already matched by ``_TOKEN_CANDIDATE_RE``.
+
+    Returns:
+        ``True`` when the token should be eligible for high-entropy masking.
+    """
+    if _SECRET_PREFIX_RE.match(token):
+        return True
+    has_lower = any(ch.islower() for ch in token)
+    has_upper = any(ch.isupper() for ch in token)
+    has_digit = any(ch.isdigit() for ch in token)
+    has_alnum = any(ch.isalnum() for ch in token)
+    if has_lower and has_upper and has_digit:
+        return True
+    if has_alnum and any(ch in _SECRET_SPECIALS for ch in token):
+        return True
+    return False
 
 
 @dataclass
@@ -120,7 +160,10 @@ def redact(text: str) -> RedactionResult:
 
     def _entropy_repl(match: re.Match[str]) -> str:
         token = match.group(0)
-        if _shannon_entropy(token) >= _ENTROPY_THRESHOLD:
+        if (
+            _shannon_entropy(token) >= _ENTROPY_THRESHOLD
+            and _looks_like_secret_token(token)
+        ):
             categories.add("high_entropy")
             return _PLACEHOLDER.format(category="high_entropy")
         return token

@@ -203,10 +203,27 @@ class PolicyLock:
             reasons.append(f"allowlist_widened:{sorted(widened)[0]}")
 
     def _check_secrets(self, diff: ProposedDiff, reasons: list[str]) -> None:
-        for path in diff.target_paths:
-            content = diff.proposed_files.get(path, "")
-            if redact(content).changed:
+        # Attribute the per-path reason to the added/changed lines of the diff
+        # (lines starting with "+" but not "+++"), mirroring
+        # ``DeterministicProvider._score_one``. Ordinary pre-existing file lines
+        # that the diff does not touch no longer trip a false positive.
+        added = "\n".join(
+            line[1:]
+            for line in diff.unified_diff.splitlines()
+            if line.startswith("+") and not line.startswith("+++")
+        )
+        flagged: set[str] = set()
+        if redact(added).changed:
+            for path in diff.target_paths:
                 reasons.append(f"secret_in_diff:{path}")
+                flagged.add(path)
+        # Still scan the full diff payload so a secret present anywhere (even on
+        # untouched lines of a proposed file) is caught rather than ignored.
+        full_payload = "\n".join(
+            [diff.unified_diff, *diff.proposed_files.values()]
+        )
+        if redact(full_payload).changed and not flagged:
+            reasons.append("secret_in_diff:payload")
 
 
 def _is_allowlist_shape(parsed: object) -> bool:
